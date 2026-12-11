@@ -841,7 +841,9 @@ function viewForm(g) {
       <div id="condBox"></div>
       <div class="field"><span class="lab">Tahapan menuju goal (berurutan)</span>
         <div class="hint" style="margin:0 0 4px">Bobot = perkiraan lama relatif. Bobot 3× mendapat jatah waktu 3× lebih panjang.</div>
+        <div id="msHelp"></div>
         <div id="stepEditor"></div>
+        <button type="button" class="btn sm mt" id="bulkBtn">📝 Tulis sekaligus (satu per baris)</button>
         <div id="regenBox"></div></div>
     </div>
 
@@ -863,7 +865,7 @@ function bindForm(g) {
     customized: !!g,
     suggestDismissed: !!g,
   };
-  const editor = mountStepEditor($('#stepEditor'), fs.steps, () => { fs.customized = true; renderRegen(); updatePreview(); });
+  const editor = mountStepEditor($('#stepEditor'), fs.steps, () => { fs.customized = true; renderRegen(); renderMsHelp(); updatePreview(); });
   const months = () => { const sd = $('#f_sd').value, ed = $('#f_ed').value; return sd && ed ? monthsBetween(sd, ed) : 12; };
 
   const setSteps = (arr) => { fs.steps.splice(0, fs.steps.length, ...arr); editor.redraw(); };
@@ -956,9 +958,43 @@ function bindForm(g) {
       <button type="button" class="tpl-row" data-tpl=""><span class="tpl-emoji">✏️</span><span class="grow"><b>Tanpa template</b><br><span class="small muted">Isi tahapan sendiri dari nol</span></span></button>
       <button type="button" class="btn block mt" data-close>Tutup</button>`);
     $$('[data-tpl]', $('#modalCard')).forEach((b) => b.addEventListener('click', () => {
-      if (!b.dataset.tpl) { fs.tplId = null; fs.suggestDismissed = true; closeModal(); renderTplInfo(); renderCond(); renderRegen(); renderSuggest(); return; }
+      if (!b.dataset.tpl) { fs.tplId = null; fs.suggestDismissed = true; closeModal(); renderTplInfo(); renderCond(); renderRegen(); renderSuggest(); renderMsHelp(); return; }
       applyTemplate(getTemplate(b.dataset.tpl));
     }));
+  };
+
+  /** Kalau belum memakai template: tampilkan pilihan template cepat di atas daftar tahapan. */
+  const renderMsHelp = () => {
+    const box = $('#msHelp');
+    const hasContent = fs.steps.some((s) => s.title.trim());
+    if (fs.type !== 'milestone' || fs.tplId || hasContent) { box.innerHTML = ''; return; }
+    const list = allTemplates().filter((t) => t.type === 'milestone');
+    box.innerHTML = `<div class="alert info" style="margin:6px 0 4px"><b>Belum ada tahapan.</b> Pilih template supaya tahapannya tersusun otomatis, lalu sesuaikan:
+      <div class="chips">${list.map((t) => `<button type="button" class="chip" data-quick="${esc(t.id)}">${t.emoji || '⭐'} ${esc(t.name)}</button>`).join('')}</div>
+      <div class="small muted mt">Atau tulis sendiri di kotak di bawah, atau pakai <b>📝 Tulis sekaligus</b>.</div></div>`;
+    $$('[data-quick]', box).forEach((b) => b.addEventListener('click', () => applyTemplate(getTemplate(b.dataset.quick))));
+  };
+  /** Mengetik semua tahapan sekaligus, satu per baris (format "Judul | bobot"). */
+  const openBulk = () => {
+    const text = fs.steps.filter((s) => s.title.trim()).map((s) => s.title + (s.weight > 1 ? ` | ${s.weight}` : '')).join('\n');
+    openModal(`<h2>Tulis tahapan sekaligus</h2>
+      <p class="small muted" style="margin-top:0">Satu tahapan per baris, berurutan. Tambahkan <b>| angka</b> untuk bobot, misalnya <i>Menulis skripsi | 3</i>.</p>
+      <textarea id="bulkText" rows="10" placeholder="Lulus TOEFL 550&#10;Daftar beasiswa | 2&#10;Wawancara&#10;Berangkat kuliah S2">${esc(text)}</textarea>
+      <div class="btn-row mt"><button class="btn" data-close>Batal</button><button class="btn primary grow" id="bulkSave">Pakai daftar ini</button></div>`);
+    $('#bulkSave').addEventListener('click', () => {
+      const lines = $('#bulkText').value.split('\n').map((l) => l.trim()).filter(Boolean);
+      const steps = lines.map((line) => {
+        const mm = line.match(/^(.*?)\s*\|\s*(\d+(?:[.,]\d+)?)\s*$/);
+        const title = (mm ? mm[1] : line).trim();
+        const old = fs.steps.find((o) => o.title === title);
+        return old ? { ...old, weight: mm ? Math.max(0.1, parseNum(mm[2])) : old.weight }
+          : { id: uid(), title, weight: mm ? Math.max(0.1, parseNum(mm[2])) : 1, done: false, doneDate: null };
+      });
+      setSteps(steps.length ? steps : [{ id: uid(), title: '', weight: 1, done: false, doneDate: null }]);
+      fs.customized = true;
+      closeModal(); renderMsHelp(); renderRegen(); updatePreview();
+    });
+    setTimeout(() => $('#bulkText').focus(), 50);
   };
 
   const syncType = () => {
@@ -969,6 +1005,7 @@ function bindForm(g) {
       ? 'Untuk goal yang bisa diukur angka: tabungan, berat badan, jumlah buku, omzet, dll.'
       : 'Untuk goal berupa langkah-langkah: jadi dokter, buka usaha, kuliah ke luar negeri, dll.';
     if (fs.type === 'milestone' && !fs.steps.length) setSteps([{ id: uid(), title: '', weight: 1, done: false, doneDate: null }]);
+    renderMsHelp();
     updatePreview();
   };
   const updatePreview = () => {
@@ -993,6 +1030,7 @@ function bindForm(g) {
   };
 
   $('#tplPick').addEventListener('click', openPicker);
+  $('#bulkBtn').addEventListener('click', openBulk);
   $('#f_title').addEventListener('input', renderSuggest);
   $$('#typeSeg button').forEach((b) => b.addEventListener('click', () => { fs.type = b.dataset.type; syncType(); }));
   $$('[data-unit]').forEach((b) => b.addEventListener('click', () => {
