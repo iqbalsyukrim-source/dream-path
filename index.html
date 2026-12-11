@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Dream Path</title>
+  <meta name="description" content="Pecah cita-cita besar menjadi target kecil yang menyesuaikan diri dengan progres Anda.">
+  <meta name="theme-color" content="#0f1020">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <button class="icon-btn" id="backBtn" aria-label="Kembali" hidden>&#8592;</button>
+    <h1 id="pageTitle">Dream Path</h1>
+    <span class="spacer"></span>
+  </header>
+
+  <main id="app" aria-live="polite"></main>
+
+  <nav class="bottomnav" aria-label="Navigasi utama">
+    <a href="#/today" data-nav="today"><span class="nav-ic">&#9728;</span><span>Hari Ini</span></a>
+    <a href="#/goals" data-nav="goals"><span class="nav-ic">&#9873;</span><span>Goals</span></a>
+    <a href="#/new" data-nav="new" class="nav-add" aria-label="Goal baru"><span>+</span></a>
+    <a href="#/settings" data-nav="settings"><span class="nav-ic">&#9881;</span><span>Lainnya</span></a>
+  </nav>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" id="modalCard"></div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
