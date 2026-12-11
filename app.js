@@ -90,9 +90,9 @@ let state = loadState();
 function loadState() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE));
-    if (s && Array.isArray(s.goals)) return s;
+    if (s && Array.isArray(s.goals)) { s.templates = s.templates || []; return s; }
   } catch (e) { /* abaikan */ }
-  return { goals: [], version: 1 };
+  return { goals: [], templates: [], version: 1 };
 }
 function save() { localStorage.setItem(STORE, JSON.stringify(state)); }
 const getGoal = (id) => state.goals.find((g) => g.id === id);
@@ -318,9 +318,9 @@ window.addEventListener('hashchange', render);
 function render() {
   route = parseHash();
   const app = $('#app');
-  const titles = { today: 'Hari Ini', goals: 'Goals Saya', new: 'Goal Baru', edit: 'Edit Goal', settings: 'Lainnya' };
+  const titles = { today: 'Hari Ini', goals: 'Goals Saya', new: 'Goal Baru', edit: 'Edit Goal', settings: 'Lainnya', tpl: 'Edit Template' };
   let title = titles[route.name] || 'Dream Path';
-  $('#backBtn').hidden = !['goal', 'new', 'edit'].includes(route.name);
+  $('#backBtn').hidden = !['goal', 'new', 'edit', 'tpl'].includes(route.name);
   $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === route.name || (route.name === 'goal' && a.dataset.nav === 'goals')));
 
   if (route.name === 'goal') {
@@ -334,6 +334,11 @@ function render() {
     if (route.name === 'edit' && !g) return go('#/goals');
     app.innerHTML = viewForm(g);
     bindForm(g);
+  } else if (route.name === 'tpl') {
+    const t = (state.templates || []).find((x) => x.id === decodeURIComponent(route.id || ''));
+    if (!t) return go('#/settings');
+    app.innerHTML = viewTemplateEditor(t);
+    bindTemplateEditor(t);
   } else if (route.name === 'goals') {
     app.innerHTML = viewGoals();
   } else if (route.name === 'settings') {
@@ -350,6 +355,7 @@ function render() {
 
 $('#backBtn').addEventListener('click', () => {
   if (route.name === 'edit') go('#/goal/' + route.id);
+  else if (route.name === 'tpl') go('#/settings');
   else if (route.name === 'goal') go('#/goals');
   else history.length > 1 ? history.back() : go('#/today');
 });
@@ -706,15 +712,96 @@ function toggleMilestone(g, mid) {
   render();
 }
 
+/* ---------- Template ---------- */
+const allTemplates = () => [...(state.templates || []), ...BUILTIN_TEMPLATES];
+const getTemplate = (id) => allTemplates().find((t) => t.id === id);
+const monthsBetween = (sd, ed) => (dn(ed) - dn(sd) + 1) / 30.44;
+function kwMatch(text, kw) {
+  const k = kw.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^a-z0-9])${k}($|[^a-z0-9])`).test(text);
+}
+/** Template yang paling cocok dengan judul goal (atau null). */
+function suggestTemplate(title) {
+  const text = (title || '').toLowerCase();
+  if (text.trim().length < 3) return null;
+  let best = null, score = 0;
+  for (const t of allTemplates()) {
+    const kws = t.keywords && t.keywords.length ? t.keywords : t.name.toLowerCase().split(/\W+/).filter((w) => w.length >= 4);
+    const s = kws.filter((k) => kwMatch(text, k)).length;
+    if (s > score) { best = t; score = s; }
+  }
+  return best;
+}
+/** Menyusun tahapan dari template sesuai kondisi awal & durasi. */
+function buildSteps(tpl, answers, months) {
+  const out = [], skipped = { have: 0, short: 0 };
+  for (const s of tpl.steps || []) {
+    if (s.skip && answers[s.skip]) { skipped.have++; continue; }
+    if (s.min && months < s.min) { skipped.short++; continue; }
+    out.push({ id: uid(), title: s.t, weight: s.w || 1, done: false, doneDate: null });
+  }
+  return { steps: out, skipped };
+}
+
+/* ---------- Editor tahapan (dipakai di form goal & editor template) ---------- */
+function mountStepEditor(el, steps, onChange) {
+  const draw = () => {
+    el.innerHTML = `<div class="steps">${steps.map((s, i) => `
+      <div class="step ${s.done ? 'is-done' : ''}" data-i="${i}">
+        <div class="step-num">${s.done ? '✓' : i + 1}</div>
+        <textarea class="step-t" rows="1" placeholder="Nama tahapan" aria-label="Tahapan ${i + 1}">${esc(s.title)}</textarea>
+        <div class="step-ctl">
+          <select class="step-w" aria-label="Bobot">${[...new Set([1, 2, 3, 4, 5, 6, 8, s.weight || 1])].sort((a, b) => a - b)
+            .map((w) => `<option value="${w}" ${w === (s.weight || 1) ? 'selected' : ''}>Bobot ${String(w).replace('.', ',')}×</option>`).join('')}</select>
+          <span class="grow"></span>
+          <button type="button" class="mini" data-act="up" ${i === 0 ? 'disabled' : ''} aria-label="Naikkan">↑</button>
+          <button type="button" class="mini" data-act="down" ${i === steps.length - 1 ? 'disabled' : ''} aria-label="Turunkan">↓</button>
+          <button type="button" class="mini danger" data-act="del" aria-label="Hapus tahapan">✕</button>
+        </div>
+      </div>`).join('') || '<div class="small muted" style="padding:8px 0">Belum ada tahapan.</div>'}</div>
+      <button type="button" class="btn sm mt" data-act="add">+ Tambah tahapan</button>`;
+    requestAnimationFrame(() => $$('.step-t', el).forEach(fit));
+  };
+  const fit = (ta) => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 2 + 'px'; };
+  el.addEventListener('input', (e) => {
+    const row = e.target.closest('.step');
+    if (row && e.target.classList.contains('step-t')) { steps[row.dataset.i].title = e.target.value.replace(/\n/g, ' '); fit(e.target); onChange(); }
+  });
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.classList.contains('step-t')) e.preventDefault(); });
+  el.addEventListener('change', (e) => {
+    const row = e.target.closest('.step');
+    if (row && e.target.classList.contains('step-w')) { steps[row.dataset.i].weight = Number(e.target.value); onChange(); }
+  });
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const row = b.closest('.step'), i = row ? Number(row.dataset.i) : -1;
+    const act = b.dataset.act;
+    if (act === 'add') steps.push({ id: uid(), title: '', weight: 1, done: false, doneDate: null });
+    else if (act === 'del') steps.splice(i, 1);
+    else if (act === 'up' && i > 0) [steps[i - 1], steps[i]] = [steps[i], steps[i - 1]];
+    else if (act === 'down' && i < steps.length - 1) [steps[i + 1], steps[i]] = [steps[i], steps[i + 1]];
+    draw(); onChange();
+    if (act === 'add') { const inputs = $$('.step-t', el); inputs[inputs.length - 1].focus(); }
+  });
+  draw();
+  return { redraw: draw };
+}
+
 /* ---------- Form Goal ---------- */
 const CATEGORIES = ['Cita-cita', 'Grand Goal', 'WIG (Wildly Important Goal)', 'VIG (Very Important Goal)', 'Goal Tahunan', 'Lainnya'];
 function viewForm(g) {
   const isEdit = !!g;
-  const v = g || { title: '', category: 'Cita-cita', why: '', type: 'numeric', unit: '', startValue: '', target: '', integer: false, curve: 'linear', startDate: todayStr(), endDate: ds(addMonths(today(), 12)), milestones: [] };
-  const msText = (v.milestones || []).map((x) => x.title + (x.weight > 1 ? ` | ${x.weight}` : '')).join('\n');
+  const v = g || { title: '', category: 'Cita-cita', why: '', type: 'numeric', unit: '', startValue: '', target: '', integer: false, curve: 'linear', startDate: todayStr(), endDate: ds(addMonths(today(), 12) - 1), milestones: [] };
   return `<form id="gform" class="card" novalidate>
     <div class="field"><label for="f_title">Apa mimpi / goal Anda?</label>
-      <input id="f_title" type="text" required value="${esc(v.title)}" placeholder="Contoh: Punya dana darurat Rp 100 juta"></div>
+      <input id="f_title" type="text" required value="${esc(v.title)}" placeholder="Contoh: Kuliah S2 di Belanda" autocomplete="off">
+      <div id="tplSuggest"></div></div>
+
+    <div class="field"><span class="lab">Template</span>
+      <div class="row"><div class="grow small" id="tplName"></div><button type="button" class="btn sm" id="tplPick">📋 Pilih template</button></div>
+      <div class="hint" id="tplTip"></div></div>
+
     <div class="field"><label for="f_cat">Kategori</label>
       <select id="f_cat">${[...new Set([...CATEGORIES, v.category])].map((c) => `<option ${c === v.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
     <div class="field"><label for="f_why">Kenapa ini penting bagi Anda? <span class="muted">(opsional)</span></label>
@@ -722,8 +809,8 @@ function viewForm(g) {
 
     <div class="field"><span class="lab">Bagaimana progresnya diukur?</span>
       <div class="seg" id="typeSeg">
-        <button type="button" data-type="numeric" class="${v.type === 'numeric' ? 'on' : ''}">Dengan angka</button>
-        <button type="button" data-type="milestone" class="${v.type === 'milestone' ? 'on' : ''}">Dengan tahapan</button>
+        <button type="button" data-type="numeric">Dengan angka</button>
+        <button type="button" data-type="milestone">Dengan tahapan</button>
       </div>
       <div class="hint" id="typeHint"></div></div>
 
@@ -743,12 +830,6 @@ function viewForm(g) {
         <div class="hint" id="curveHint"></div></div>
     </div>
 
-    <div id="msFields">
-      <div class="field"><label for="f_ms">Tahapan menuju goal (satu per baris, berurutan)</label>
-        <textarea id="f_ms" rows="7" placeholder="Lulus TOEFL 550&#10;Daftar beasiswa | 2&#10;Wawancara&#10;Berangkat kuliah S2">${esc(msText)}</textarea>
-        <div class="hint">Tambahkan <b>| angka</b> untuk bobot (perkiraan lama relatif). Contoh: <i>Menulis skripsi | 3</i> mendapat jatah waktu 3× lebih panjang.</div></div>
-    </div>
-
     <div class="two">
       <div class="field"><label for="f_sd">Tanggal mulai</label><input id="f_sd" type="date" value="${esc(v.startDate)}"></div>
       <div class="field"><label for="f_ed">Tenggat</label><input id="f_ed" type="date" value="${esc(v.endDate)}"></div>
@@ -756,7 +837,16 @@ function viewForm(g) {
     <div class="chips" style="margin-top:-6px">${[[1, '1 bln'], [3, '3 bln'], [6, '6 bln'], [12, '1 thn'], [24, '2 thn'], [36, '3 thn'], [60, '5 thn'], [120, '10 thn']].map(([k, t]) => `<button type="button" class="chip" data-dur="${k}">${t}</button>`).join('')}</div>
     <div class="hint small muted mt" id="durInfo"></div>
 
+    <div id="msFields" class="mt">
+      <div id="condBox"></div>
+      <div class="field"><span class="lab">Tahapan menuju goal (berurutan)</span>
+        <div class="hint" style="margin:0 0 4px">Bobot = perkiraan lama relatif. Bobot 3× mendapat jatah waktu 3× lebih panjang.</div>
+        <div id="stepEditor"></div>
+        <div id="regenBox"></div></div>
+    </div>
+
     <div id="preview" class="mt"></div>
+    <button type="button" class="btn sm mt" id="saveTpl">⭐ Simpan sebagai template saya</button>
     <div class="btn-row mt">
       ${isEdit ? `<button type="button" class="btn danger" id="delGoal">Hapus</button>` : ''}
       <button type="submit" class="btn primary grow">${isEdit ? 'Simpan perubahan' : 'Buat rencana'}</button>
@@ -765,14 +855,120 @@ function viewForm(g) {
 }
 
 function bindForm(g) {
-  let type = g ? g.type : 'numeric';
+  const fs = {
+    type: g ? g.type : 'numeric',
+    tplId: g ? g.templateId || null : null,
+    answers: g ? { ...(g.tplAnswers || {}) } : {},
+    steps: g ? (g.milestones || []).map((m) => ({ ...m })) : [],
+    customized: !!g,
+    suggestDismissed: !!g,
+  };
+  const editor = mountStepEditor($('#stepEditor'), fs.steps, () => { fs.customized = true; renderRegen(); updatePreview(); });
+  const months = () => { const sd = $('#f_sd').value, ed = $('#f_ed').value; return sd && ed ? monthsBetween(sd, ed) : 12; };
+
+  const setSteps = (arr) => { fs.steps.splice(0, fs.steps.length, ...arr); editor.redraw(); };
+  /** Susun tahapan dari template; pertahankan status selesai untuk judul yang sama. */
+  const regenerate = () => {
+    const tpl = getTemplate(fs.tplId);
+    if (!tpl || tpl.type !== 'milestone') return;
+    const { steps, skipped } = buildSteps(tpl, fs.answers, months());
+    for (const s of steps) {
+      const old = fs.steps.find((o) => o.title === s.title && o.done);
+      if (old) Object.assign(s, { id: old.id, done: true, doneDate: old.doneDate });
+    }
+    setSteps(steps);
+    fs.customized = false;
+    fs.skipped = skipped;
+    renderRegen();
+  };
+  const renderTplInfo = () => {
+    const tpl = getTemplate(fs.tplId);
+    $('#tplName').innerHTML = tpl ? `<b>${tpl.emoji || '⭐'} ${esc(tpl.name)}</b>` : '<span class="muted">Tanpa template (isi sendiri)</span>';
+    $('#tplTip').textContent = tpl && tpl.tip ? tpl.tip : '';
+  };
+  const renderCond = () => {
+    const tpl = getTemplate(fs.tplId);
+    const qs = tpl && tpl.type === 'milestone' ? tpl.questions || [] : [];
+    $('#condBox').innerHTML = qs.length ? `<div class="field"><span class="lab">Posisi Anda sekarang — centang yang sudah Anda punya</span>
+      <div class="cond">${qs.map((q) => `<label class="check"><input type="checkbox" data-q="${q.id}" ${fs.answers[q.id] ? 'checked' : ''}> ${esc(q.q)}</label>`).join('')}</div>
+      <div class="hint">Tahapan yang sudah Anda lewati otomatis dihapus dari rencana.</div></div>` : '';
+    $$('[data-q]').forEach((c) => c.addEventListener('change', () => {
+      fs.answers[c.dataset.q] = c.checked;
+      if (fs.customized && fs.steps.length && !confirm('Susun ulang tahapan dari template? Perubahan manual pada daftar tahapan akan diganti.')) { c.checked = !c.checked; fs.answers[c.dataset.q] = c.checked; return; }
+      regenerate(); updatePreview();
+    }));
+  };
+  const renderRegen = () => {
+    const tpl = getTemplate(fs.tplId);
+    const box = $('#regenBox');
+    let html = '';
+    if (fs.skipped && !fs.customized) {
+      const parts = [];
+      if (fs.skipped.have) parts.push(`${fs.skipped.have} tahapan dilewati karena sudah Anda punya`);
+      if (fs.skipped.short) parts.push(`${fs.skipped.short} tahapan opsional dilewati karena waktunya pendek`);
+      if (parts.length) html += `<div class="hint">${parts.join(' · ')}.</div>`;
+    }
+    if (tpl && tpl.type === 'milestone' && fs.customized) html += `<button type="button" class="btn sm mt" id="regenBtn">↻ Susun ulang dari template</button>`;
+    box.innerHTML = html;
+    const rb = $('#regenBtn');
+    if (rb) rb.addEventListener('click', () => { if (confirm('Ganti daftar tahapan dengan susunan dari template?')) { regenerate(); updatePreview(); } });
+  };
+  const renderSuggest = () => {
+    const box = $('#tplSuggest');
+    if (fs.suggestDismissed || fs.tplId) { box.innerHTML = ''; return; }
+    const t = suggestTemplate($('#f_title').value);
+    box.innerHTML = t ? `<div class="alert info row" style="margin-top:8px"><div class="grow">Pakai template <b>${t.emoji || '⭐'} ${esc(t.name)}</b>?</div>
+      <button type="button" class="btn sm primary" id="sugYes">Pakai</button><button type="button" class="btn sm" id="sugNo" aria-label="Tutup saran">✕</button></div>` : '';
+    if (t) {
+      $('#sugYes').addEventListener('click', () => applyTemplate(t));
+      $('#sugNo').addEventListener('click', () => { fs.suggestDismissed = true; renderSuggest(); });
+    }
+  };
+  const applyTemplate = (tpl) => {
+    if (fs.steps.length && fs.customized && !confirm('Ganti daftar tahapan yang ada dengan tahapan dari template?')) return;
+    fs.tplId = tpl.id;
+    fs.answers = {};
+    fs.type = tpl.type;
+    const cat = $('#f_cat');
+    if (![...cat.options].some((o) => o.value === tpl.category)) cat.add(new Option(tpl.category, tpl.category));
+    cat.value = tpl.category;
+    if (!$('#f_title').value.trim()) $('#f_title').value = tpl.name;
+    const sd = $('#f_sd').value || todayStr();
+    $('#f_ed').value = ds(addMonths(dn(sd), tpl.months || 12) - 1);
+    if (tpl.type === 'numeric') {
+      $('#f_unit').value = tpl.unit || '';
+      $('#f_curve').value = tpl.curve || 'linear';
+      $('#f_int').checked = !!tpl.integer;
+      if (tpl.startHint) $('#f_start').placeholder = tpl.startHint;
+      if (tpl.targetHint) $('#f_target').placeholder = tpl.targetHint;
+    } else regenerate();
+    closeModal();
+    renderTplInfo(); renderCond(); renderSuggest(); syncType();
+    toast(`Template “${tpl.name}” dipakai — silakan sesuaikan`);
+  };
+  const openPicker = () => {
+    const mine = state.templates || [];
+    const row = (t) => `<button type="button" class="tpl-row" data-tpl="${esc(t.id)}"><span class="tpl-emoji">${t.emoji || '⭐'}</span>
+      <span class="grow"><b>${esc(t.name)}</b><br><span class="small muted">${t.type === 'numeric' ? `Angka (${esc(t.unit || '-')})` : `${(t.steps || []).length} tahapan`} · ${t.months || 12} bulan</span></span></button>`;
+    openModal(`<h2>Pilih template</h2>
+      ${mine.length ? `<div class="section-title" style="margin-top:0">Template saya</div>${mine.map(row).join('')}` : ''}
+      <div class="section-title">Template bawaan</div>${BUILTIN_TEMPLATES.map(row).join('')}
+      <button type="button" class="tpl-row" data-tpl=""><span class="tpl-emoji">✏️</span><span class="grow"><b>Tanpa template</b><br><span class="small muted">Isi tahapan sendiri dari nol</span></span></button>
+      <button type="button" class="btn block mt" data-close>Tutup</button>`);
+    $$('[data-tpl]', $('#modalCard')).forEach((b) => b.addEventListener('click', () => {
+      if (!b.dataset.tpl) { fs.tplId = null; fs.suggestDismissed = true; closeModal(); renderTplInfo(); renderCond(); renderRegen(); renderSuggest(); return; }
+      applyTemplate(getTemplate(b.dataset.tpl));
+    }));
+  };
+
   const syncType = () => {
-    $$('#typeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.type === type));
-    $('#numFields').hidden = type !== 'numeric';
-    $('#msFields').hidden = type !== 'milestone';
-    $('#typeHint').textContent = type === 'numeric'
+    $$('#typeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.type === fs.type));
+    $('#numFields').hidden = fs.type !== 'numeric';
+    $('#msFields').hidden = fs.type !== 'milestone';
+    $('#typeHint').textContent = fs.type === 'numeric'
       ? 'Untuk goal yang bisa diukur angka: tabungan, berat badan, jumlah buku, omzet, dll.'
       : 'Untuk goal berupa langkah-langkah: jadi dokter, buka usaha, kuliah ke luar negeri, dll.';
+    if (fs.type === 'milestone' && !fs.steps.length) setSteps([{ id: uid(), title: '', weight: 1, done: false, doneDate: null }]);
     updatePreview();
   };
   const updatePreview = () => {
@@ -783,7 +979,7 @@ function bindForm(g) {
       const days = dn(ed) - dn(sd) + 1;
       info.textContent = days > 0 ? `Durasi: ${humanDuration(days)} (${days.toLocaleString('id-ID')} hari)` : 'Tenggat harus setelah tanggal mulai.';
     }
-    const draft = readForm(type, g, true);
+    const draft = readForm(fs, g, true);
     const pv = $('#preview');
     if (!draft) { pv.innerHTML = ''; return; }
     const m = analyze(draft);
@@ -791,27 +987,33 @@ function bindForm(g) {
       pv.innerHTML = `<div class="alert info"><b>Pratinjau target kecil pertama:</b>${m.levels.map((l) =>
         `<div>${LEVELS[l.level]}: ${m.dir > 0 ? 'tambah' : 'kurangi'} ${withUnit(Math.abs(l.need), draft)} <span class="muted">→ ${withUnit(l.tgt, draft)}</span></div>`).join('')}</div>`;
     } else if (draft.type === 'milestone' && draft.milestones.length) {
-      const first = draft.milestones[0];
-      pv.innerHTML = `<div class="alert info"><b>Pratinjau:</b> ${draft.milestones.length} tahapan, rata-rata ${humanDuration(Math.round(m.total / draft.milestones.length))} per tahapan. Tahapan pertama “${esc(first.title)}” ditargetkan selesai ${fmtDate(m.plannedDue[first.id])}.</div>`;
+      const first = draft.milestones.find((x) => !x.done) || draft.milestones[0];
+      pv.innerHTML = `<div class="alert info"><b>Pratinjau:</b> ${draft.milestones.length} tahapan, rata-rata ${humanDuration(Math.max(1, Math.round(m.total / draft.milestones.length)))} per tahapan. Tahapan berikutnya “${esc(first.title)}” ditargetkan selesai ${fmtDate(m.due[first.id] ?? m.plannedDue[first.id])}.</div>`;
     } else pv.innerHTML = '';
   };
 
-  $$('#typeSeg button').forEach((b) => b.addEventListener('click', () => { type = b.dataset.type; syncType(); }));
+  $('#tplPick').addEventListener('click', openPicker);
+  $('#f_title').addEventListener('input', renderSuggest);
+  $$('#typeSeg button').forEach((b) => b.addEventListener('click', () => { fs.type = b.dataset.type; syncType(); }));
   $$('[data-unit]').forEach((b) => b.addEventListener('click', () => {
     $('#f_unit').value = b.dataset.unit;
     $('#f_int').checked = ['buku', 'pelanggan'].includes(b.dataset.unit);
     updatePreview();
   }));
+  const onDates = () => { if (fs.tplId && !fs.customized && fs.type === 'milestone') regenerate(); updatePreview(); };
   $$('[data-dur]').forEach((b) => b.addEventListener('click', () => {
     const sd = $('#f_sd').value || todayStr();
     $('#f_ed').value = ds(addMonths(dn(sd), Number(b.dataset.dur)) - 1);
-    updatePreview();
+    onDates();
   }));
-  $('#gform').addEventListener('input', updatePreview);
-  $('#gform').addEventListener('change', updatePreview);
+  $('#f_sd').addEventListener('change', onDates);
+  $('#f_ed').addEventListener('change', onDates);
+  $('#gform').addEventListener('input', (e) => { if (!e.target.closest('#stepEditor')) updatePreview(); });
+  $('#gform').addEventListener('change', (e) => { if (!e.target.closest('#stepEditor')) updatePreview(); });
+  $('#saveTpl').addEventListener('click', () => openSaveTemplate(fs));
   $('#gform').addEventListener('submit', (e) => {
     e.preventDefault();
-    const draft = readForm(type, g, false);
+    const draft = readForm(fs, g, false);
     if (!draft) return;
     if (g) Object.assign(g, draft);
     else state.goals.push(draft);
@@ -825,11 +1027,11 @@ function bindForm(g) {
     state.goals = state.goals.filter((x) => x.id !== g.id);
     save(); toast('Goal dihapus'); go('#/goals');
   });
-  syncType();
+  renderTplInfo(); renderCond(); renderRegen(); renderSuggest(); syncType();
 }
 
 /** Membaca form. silent=true untuk pratinjau (tanpa pesan error). */
-function readForm(type, existing, silent) {
+function readForm(fs, existing, silent) {
   const fail = (msg, el) => { if (!silent) { toast(msg); el && el.focus(); } return null; };
   const title = $('#f_title').value.trim();
   const sd = $('#f_sd').value, ed = $('#f_ed').value;
@@ -841,37 +1043,111 @@ function readForm(type, existing, silent) {
     title: title || 'Goal',
     category: $('#f_cat').value,
     why: $('#f_why').value.trim(),
-    type, startDate: sd, endDate: ed,
+    type: fs.type, startDate: sd, endDate: ed,
+    templateId: fs.tplId || null,
+    tplAnswers: { ...fs.answers },
     createdAt: existing ? existing.createdAt : Date.now(),
     logs: existing ? existing.logs || [] : [],
     milestones: existing ? existing.milestones || [] : [],
   };
-  if (type === 'numeric') {
+  if (fs.type === 'numeric') {
     const sv = parseNum($('#f_start').value), tv = parseNum($('#f_target').value);
     if (!isFinite(sv)) return fail('Isi posisi sekarang dengan angka', $('#f_start'));
     if (!isFinite(tv)) return fail('Isi target dengan angka', $('#f_target'));
     if (sv === tv) return fail('Target harus berbeda dari posisi sekarang', $('#f_target'));
     return { ...base, unit: $('#f_unit').value.trim(), startValue: sv, target: tv, integer: $('#f_int').checked, curve: $('#f_curve').value };
   }
-  const lines = $('#f_ms').value.split('\n').map((l) => l.trim()).filter(Boolean);
-  if (!lines.length) return fail('Tulis minimal satu tahapan', $('#f_ms'));
-  const old = existing ? existing.milestones || [] : [];
-  const used = new Set();
-  const milestones = lines.map((line) => {
-    const mm = line.match(/^(.*?)\s*\|\s*(\d+(?:[.,]\d+)?)\s*$/);
-    const t = (mm ? mm[1] : line).trim();
-    const weight = mm ? Math.max(0.1, parseNum(mm[2])) : 1;
-    const prev = old.find((o) => o.title === t && !used.has(o.id));
-    if (prev) used.add(prev.id);
-    return { id: prev ? prev.id : uid(), title: t, weight, done: prev ? prev.done : false, doneDate: prev ? prev.doneDate : null };
-  });
+  const milestones = fs.steps.filter((s) => s.title.trim()).map((s) => ({ ...s, title: s.title.trim(), weight: s.weight > 0 ? s.weight : 1 }));
+  if (!milestones.length) return fail('Tulis minimal satu tahapan', $('.step-t'));
   return { ...base, milestones, unit: '', curve: 'linear' };
+}
+
+/* ---------- Template saya ---------- */
+function openSaveTemplate(fs) {
+  const draftSteps = fs.steps.filter((s) => s.title.trim());
+  if (fs.type === 'milestone' && !draftSteps.length) { toast('Tambahkan minimal satu tahapan dulu'); return; }
+  const tpl = getTemplate(fs.tplId);
+  const name0 = $('#f_title').value.trim() || (tpl ? tpl.name : '');
+  openModal(`<h2>Simpan sebagai template</h2>
+    <p class="small muted" style="margin-top:0">Template ini bisa dipakai lagi untuk goal lain dan diedit di menu <b>Lainnya → Template saya</b>.</p>
+    <div class="field"><label for="tn">Nama template</label><input id="tn" type="text" value="${esc(name0)}"></div>
+    <div class="btn-row"><button class="btn" data-close>Batal</button><button class="btn primary grow" id="tsave">Simpan template</button></div>`);
+  $('#tsave').addEventListener('click', () => {
+    const name = $('#tn').value.trim();
+    if (!name) { toast('Isi nama template'); return; }
+    const sd = $('#f_sd').value, ed = $('#f_ed').value;
+    const t = {
+      id: 'u:' + uid(), emoji: '⭐', name, category: $('#f_cat').value, type: fs.type,
+      months: sd && ed ? Math.max(1, Math.round(monthsBetween(sd, ed))) : 12, keywords: [],
+    };
+    if (fs.type === 'numeric') Object.assign(t, { unit: $('#f_unit').value.trim(), curve: $('#f_curve').value, integer: $('#f_int').checked, startHint: $('#f_start').value, targetHint: $('#f_target').value });
+    else t.steps = draftSteps.map((s) => ({ t: s.title.trim(), w: s.weight || 1 }));
+    state.templates = state.templates || [];
+    state.templates.push(t);
+    save(); closeModal(); toast('Template tersimpan ⭐');
+  });
+}
+
+function viewTemplateEditor(t) {
+  return `<form id="tform" class="card" novalidate>
+    <div class="field"><label for="t_name">Nama template</label><input id="t_name" type="text" value="${esc(t.name)}"></div>
+    <div class="two">
+      <div class="field"><label for="t_emoji">Ikon</label><input id="t_emoji" type="text" maxlength="4" value="${esc(t.emoji || '⭐')}"></div>
+      <div class="field"><label for="t_months">Durasi bawaan (bulan)</label><input id="t_months" type="number" min="1" max="600" value="${t.months || 12}"></div>
+    </div>
+    <div class="field"><label for="t_cat">Kategori</label>
+      <select id="t_cat">${[...new Set([...CATEGORIES, t.category])].map((c) => `<option ${c === t.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+    <div class="field"><label for="t_kw">Kata kunci untuk saran otomatis <span class="muted">(pisahkan dengan koma)</span></label>
+      <input id="t_kw" type="text" value="${esc((t.keywords || []).join(', '))}" placeholder="mis. dokter, kedokteran, koas"></div>
+    ${t.type === 'numeric' ? `
+      <div class="field"><label for="t_unit">Satuan</label><input id="t_unit" type="text" value="${esc(t.unit || '')}"></div>
+      <div class="field"><label for="t_curve">Pola kemajuan</label>
+        <select id="t_curve">${Object.entries(CURVES).map(([k, c]) => `<option value="${k}" ${k === t.curve ? 'selected' : ''}>${c.name}</option>`).join('')}</select></div>`
+    : `<div class="field"><span class="lab">Tahapan</span><div id="tSteps"></div></div>`}
+    <div class="btn-row mt">
+      <button type="button" class="btn danger" id="tDel">Hapus</button>
+      <button type="submit" class="btn primary grow">Simpan template</button>
+    </div>
+  </form>`;
+}
+function bindTemplateEditor(t) {
+  const steps = (t.steps || []).map((s) => ({ id: uid(), title: s.t, weight: s.w || 1 }));
+  if (t.type !== 'numeric') mountStepEditor($('#tSteps'), steps, () => {});
+  $('#tform').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = $('#t_name').value.trim();
+    if (!name) { toast('Isi nama template'); return; }
+    Object.assign(t, {
+      name, emoji: $('#t_emoji').value.trim() || '⭐', category: $('#t_cat').value,
+      months: Math.max(1, Number($('#t_months').value) || 12),
+      keywords: $('#t_kw').value.split(',').map((k) => k.trim().toLowerCase()).filter(Boolean),
+    });
+    if (t.type === 'numeric') Object.assign(t, { unit: $('#t_unit').value.trim(), curve: $('#t_curve').value });
+    else {
+      const ss = steps.filter((s) => s.title.trim());
+      if (!ss.length) { toast('Tambahkan minimal satu tahapan'); return; }
+      t.steps = ss.map((s) => ({ t: s.title.trim(), w: s.weight || 1 }));
+    }
+    save(); toast('Template disimpan'); go('#/settings');
+  });
+  $('#tDel').addEventListener('click', () => {
+    if (!confirm(`Hapus template "${t.name}"? Goal yang sudah dibuat dari template ini tidak terpengaruh.`)) return;
+    state.templates = state.templates.filter((x) => x.id !== t.id);
+    save(); toast('Template dihapus'); go('#/settings');
+  });
 }
 
 /* ---------- Pengaturan ---------- */
 function viewSettings() {
   return `
   ${installBanner(true)}
+  <div class="section-title">Template saya</div>
+  <div class="card">
+    ${(state.templates || []).length ? state.templates.map((t) => `<div class="task">
+      <div class="grow"><b>${t.emoji || '⭐'} ${esc(t.name)}</b><div class="small muted">${t.type === 'numeric' ? `Angka (${esc(t.unit || '-')})` : `${(t.steps || []).length} tahapan`} · ${t.months || 12} bulan</div></div>
+      <a class="btn sm" href="#/tpl/${encodeURIComponent(t.id)}">Edit</a></div>`).join('')
+      : `<p class="small muted" style="margin:0">Belum ada. Saat membuat goal, atur tahapannya sesuai keinginan lalu ketuk <b>⭐ Simpan sebagai template saya</b>.</p>`}
+  </div>
   <div class="section-title">Data Anda</div>
   <div class="card">
     <p class="small muted" style="margin-top:0">Semua data tersimpan <b>hanya di perangkat ini</b>. Buat cadangan secara berkala, terutama sebelum ganti HP atau menghapus data browser.</p>
@@ -911,12 +1187,13 @@ function bindSettings() {
       const data = JSON.parse(await file.text());
       if (!data || !Array.isArray(data.goals)) throw new Error('format');
       if (!confirm(`Impor ${data.goals.length} goal? Data yang ada sekarang akan diganti.`)) return;
+      data.templates = data.templates || [];
       state = data; save(); toast('Cadangan berhasil diimpor'); go('#/goals');
     } catch (err) { toast('File cadangan tidak valid'); }
   });
   $('#resetBtn').addEventListener('click', () => {
     if (!confirm('Hapus SEMUA goal dan riwayat di perangkat ini? Tindakan ini tidak bisa dibatalkan.')) return;
-    state = { goals: [], version: 1 }; save(); toast('Semua data dihapus'); go('#/today');
+    state = { goals: [], templates: [], version: 1 }; save(); toast('Semua data dihapus'); go('#/today');
   });
   const ib = $('#installBtn');
   if (ib) ib.addEventListener('click', doInstall);

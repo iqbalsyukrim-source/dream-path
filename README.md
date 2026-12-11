@@ -14,7 +14,8 @@ dari posisi Anda sekarang, target, dan sisa waktu.
 |---|---|
 | `index.html` | Kerangka halaman |
 | `style.css` | Tampilan (otomatis gelap/terang mengikuti HP) |
-| `app.js` | Seluruh logika: perencanaan dinamis, halaman, grafik |
+| `app.js` | Seluruh logika: perencanaan dinamis, halaman, grafik, editor tahapan |
+| `templates.js` | 13 template bawaan (tahapan, pertanyaan kondisi awal, kata kunci) |
 | `sw.js` | Service worker untuk mode offline |
 | `manifest.webmanifest` | Info aplikasi agar bisa di-install |
 | `icons/` | Ikon aplikasi |
@@ -43,5 +44,8 @@ lalu unggah ulang. HP akan memakai versi baru setelah aplikasi dibuka 1–2 kali
   rencana baru dari posisi itu ke target sampai tenggat, mengikuti pola kemajuan (rata, pelan di awal, atau cepat di awal).
   Semua target periode diambil dari rencana yang sama, jadi angkanya selalu konsisten.
   Tertinggal berarti target berikutnya naik. Lebih cepat berarti target berikutnya turun.
+- **Template**: tahapan disusun otomatis dari template. Tahapan dilewati kalau kondisi awalnya sudah dicentang
+  ("sudah punya IELTS"), dan tahapan opsional dilewati kalau durasinya terlalu pendek. Semua tahapan bisa disunting,
+  dan susunan sendiri bisa disimpan sebagai "Template saya".
 - **Goal tahapan**: waktu dibagi ke setiap tahapan sesuai bobot. Kalau tertinggal, sisa tahapan dipadatkan ke sisa waktu.
   Kalau lebih cepat, jadwal awal dipertahankan.

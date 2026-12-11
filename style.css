@@ -187,6 +187,35 @@ textarea { min-height: 80px; resize: vertical; }
 .chip:active { border-color: var(--accent); }
 .check { display: flex; gap: 8px; align-items: center; font-size: 14px; }
 
+/* Editor tahapan & template */
+.step {
+  display: grid; grid-template-columns: 28px 1fr; gap: 6px 8px; align-items: center;
+  padding: 8px 0; border-top: 1px solid var(--line);
+}
+.steps .step:first-child { border-top: 0; }
+.step-num {
+  width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); font-size: 12px; font-weight: 700;
+}
+.step.is-done .step-num { background: var(--good); color: #fff; }
+.step-t { padding: 9px 10px !important; min-height: 0 !important; resize: none !important; overflow: hidden; line-height: 1.35; }
+.step-ctl { grid-column: 2; display: flex; gap: 6px; align-items: center; }
+.step-ctl select { width: auto; padding: 5px 8px; font-size: 12.5px; border-radius: 9px; }
+.mini {
+  border: 1px solid var(--line); background: var(--bg2); border-radius: 9px; padding: 4px 11px; cursor: pointer; font-size: 14px;
+}
+.mini:disabled { opacity: .35; }
+.mini.danger { color: var(--bad); }
+.cond { display: flex; flex-direction: column; gap: 8px; }
+.cond .check { align-items: flex-start; }
+.cond input { margin-top: 3px; }
+.tpl-row {
+  display: flex; gap: 10px; align-items: center; width: 100%; text-align: left;
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer;
+}
+.tpl-row:active { border-color: var(--accent); }
+.tpl-emoji { font-size: 24px; width: 32px; text-align: center; }
+
 /* Chart */
 .chart svg { width: 100%; height: auto; display: block; }
 .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); margin-top: 6px; }

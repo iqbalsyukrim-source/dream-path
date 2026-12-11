@@ -1,9 +1,10 @@
 // Service worker: membuat Dream Path bisa dibuka offline.
-const CACHE = 'dreampath-v1';
+const CACHE = 'dreampath-v2';
 const ASSETS = [
   './',
   './index.html',
   './style.css',
+  './templates.js',
   './app.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
